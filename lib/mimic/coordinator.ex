@@ -12,7 +12,8 @@ defmodule Mimic.Coordinator do
     defstruct modules_beam: %{},
               modules_to_be_copied: MapSet.new(),
               modules_opts: %{},
-              reset_tasks: %{},
+              # whether the suite-end reset hook has been registered
+              reset_registered: false,
               # whether the suite-end soft_reset hook has been registered
               soft_reset_registered: false
   end
@@ -77,6 +78,14 @@ defmodule Mimic.Coordinator do
   @spec reset(module) :: :ok
   def reset(module) do
     GenServer.call(__MODULE__, {:reset, module}, @long_timeout)
+  end
+
+  # Registers the single suite-end hook that resets every copied module, idempotently.
+  # Registering it here, instead of once per `Mimic.copy/2` call, keeps concurrent copies
+  # from racing on `ExUnit.after_suite/1` and losing callbacks.
+  @spec register_reset() :: :ok
+  def register_reset do
+    GenServer.call(__MODULE__, :register_reset, @long_timeout)
   end
 
   @spec soft_reset() :: :ok
@@ -148,6 +157,20 @@ defmodule Mimic.Coordinator do
     {:reply, :ok, state}
   end
 
+  def handle_call(:register_reset, _from, state) do
+    unless state.reset_registered do
+      ExUnit.after_suite(fn _ ->
+        Enum.each(GenServer.call(__MODULE__, :modules_to_reset, @long_timeout), &reset/1)
+      end)
+    end
+
+    {:reply, :ok, %{state | reset_registered: true}}
+  end
+
+  def handle_call(:modules_to_reset, _from, state) do
+    {:reply, MapSet.to_list(state.modules_to_be_copied), state}
+  end
+
   def handle_call(:register_soft_reset, _from, state) do
     unless state.soft_reset_registered do
       ExUnit.after_suite(fn _ -> soft_reset() end)
@@ -157,32 +180,17 @@ defmodule Mimic.Coordinator do
   end
 
   def handle_call({:reset, module}, _from, state) do
-    state = %{state | modules_to_be_copied: MapSet.delete(state.modules_to_be_copied, module)}
+    if Mimic.Module.copied?(module), do: do_reset(module, state)
 
-    tasks =
-      if Mimic.Module.copied?(module) do
-        task = Task.async(fn -> do_reset(module, state) end)
+    # Clear the beam modules. This is important for umbrella apps since they'll
+    # run app after app and the modules that need to be covered will change between apps
+    state = %{
+      state
+      | modules_to_be_copied: MapSet.delete(state.modules_to_be_copied, module),
+        modules_beam: Map.delete(state.modules_beam, module)
+    }
 
-        Map.put(state.reset_tasks, task.ref, task)
-      else
-        state.reset_tasks
-      end
-
-    # Clear the beam modules after starting the tasks (they read the state)
-    # This is important for umbrella apps since they'll run app after app
-    # and the modules that need to be covered will change between apps
-    state = %{state | modules_beam: Map.delete(state.modules_beam, module)}
-
-    # All modules have been reset. We should await all tasks now
-    if state.modules_to_be_copied == MapSet.new() do
-      tasks
-      |> Map.values()
-      |> Task.await_many(@long_timeout)
-
-      {:reply, :ok, %{state | reset_tasks: %{}}}
-    else
-      {:reply, :ok, %{state | reset_tasks: tasks}}
-    end
+    {:reply, :ok, state}
   end
 
   def handle_call({:marked_to_copy?, module}, _from, state) do
@@ -213,18 +221,6 @@ defmodule Mimic.Coordinator do
 
       {:reply, :ok, state}
     end
-  end
-
-  # Reset task has successfully finished
-  def handle_info({ref, :ok}, state) do
-    reset_tasks = Map.delete(state.reset_tasks, ref)
-
-    {:noreply, %{state | reset_tasks: reset_tasks}}
-  end
-
-  # DOWN from a completed reset task
-  def handle_info({:DOWN, _ref, :process, _pid, _reason}, state) do
-    {:noreply, state}
   end
 
   def handle_info(msg, state) do
