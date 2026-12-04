@@ -414,7 +414,7 @@ defmodule Mimic do
       if repeat_until_failure?() do
         Coordinator.register_soft_reset()
       else
-        ExUnit.after_suite(fn _ -> Coordinator.reset(module) end)
+        Coordinator.register_reset()
       end
 
       :ok
