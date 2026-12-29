@@ -650,7 +650,8 @@ defmodule Mimic do
   end
 
   defp register_suite_hook do
-    callback = if repeat_until_failure?(), do: &Coordinator.soft_reset/0, else: &Coordinator.reset_all/0
+    callback =
+      if repeat_until_failure?(), do: &Coordinator.soft_reset/0, else: &Coordinator.reset_all/0
 
     ExUnit.after_suite(fn _ -> callback.() end)
   end
