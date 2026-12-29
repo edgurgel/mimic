@@ -60,4 +60,11 @@ jobs:
         run: mix deps.get --only test
 
       - name: Run tests
+        if: ${{ !matrix.coverage }}
         run: mix test --trace
+
+      # Uses Mimic.TestCover (test/support/test_cover.ex), which checks that copied
+      # modules keep their coverage data.
+      - name: Run tests with coverage
+        if: ${{ matrix.coverage }}
+        run: mix test --trace --cover

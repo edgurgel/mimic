@@ -14,7 +14,7 @@ defmodule Mimic.CoordinatorTest do
   end
 
   test "reset/1 restores the module before returning" do
-    :ok = Coordinator.mark_to_copy(ResetModule, [])
+    {:ok, _first?} = Coordinator.mark_to_copy(ResetModule, [])
     :ok = Coordinator.ensure_copied(ResetModule)
     assert Mimic.Module.copied?(ResetModule)
 

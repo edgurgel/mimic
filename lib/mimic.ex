@@ -410,13 +410,8 @@ defmodule Mimic do
   def copy(module, opts \\ []) do
     with :ok <- ensure_module_not_copied(module),
          {:module, module} <- Code.ensure_compiled(module),
-         :ok <- Coordinator.mark_to_copy(module, opts) do
-      if repeat_until_failure?() do
-        Coordinator.register_soft_reset()
-      else
-        Coordinator.register_reset()
-      end
-
+         {:ok, first?} <- Coordinator.mark_to_copy(module, opts) do
+      if first?, do: register_suite_hook()
       :ok
     else
       {:error, {:module_already_copied, _module}} ->
@@ -652,6 +647,12 @@ defmodule Mimic do
       false -> :ok
       true -> {:error, {:module_already_copied, module}}
     end
+  end
+
+  defp register_suite_hook do
+    callback = if repeat_until_failure?(), do: &Coordinator.soft_reset/0, else: &Coordinator.reset_all/0
+
+    ExUnit.after_suite(fn _ -> callback.() end)
   end
 
   defp repeat_until_failure? do

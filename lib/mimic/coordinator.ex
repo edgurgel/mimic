@@ -11,11 +11,7 @@ defmodule Mimic.Coordinator do
     @moduledoc false
     defstruct modules_beam: %{},
               modules_to_be_copied: MapSet.new(),
-              modules_opts: %{},
-              # whether the suite-end reset hook has been registered
-              reset_registered: false,
-              # whether the suite-end soft_reset hook has been registered
-              soft_reset_registered: false
+              modules_opts: %{}
   end
 
   @long_timeout Application.compile_env(:mimic, :server_timeout, 60_000)
@@ -65,7 +61,8 @@ defmodule Mimic.Coordinator do
     end
   end
 
-  @spec mark_to_copy(module, keyword) :: :ok | {:error, {:module_already_copied, module}}
+  @spec mark_to_copy(module, keyword) ::
+          {:ok, first? :: boolean} | {:error, {:module_already_copied, module}}
   def mark_to_copy(module, opts) do
     GenServer.call(__MODULE__, {:mark_to_copy, module, opts}, @long_timeout)
   end
@@ -80,25 +77,18 @@ defmodule Mimic.Coordinator do
     GenServer.call(__MODULE__, {:reset, module}, @long_timeout)
   end
 
-  # Registers the single suite-end hook that resets every copied module, idempotently.
-  # Registering it here, instead of once per `Mimic.copy/2` call, keeps concurrent copies
-  # from racing on `ExUnit.after_suite/1` and losing callbacks.
-  @spec register_reset() :: :ok
-  def register_reset do
-    GenServer.call(__MODULE__, :register_reset, @long_timeout)
+  # Resets every module marked to be copied. Each reset is its own call, so the
+  # timeout applies per module rather than to the whole set.
+  @spec reset_all() :: :ok
+  def reset_all do
+    __MODULE__
+    |> GenServer.call(:modules_to_reset, @long_timeout)
+    |> Enum.each(&reset/1)
   end
 
   @spec soft_reset() :: :ok
   def soft_reset do
     GenServer.call(__MODULE__, :soft_reset, @long_timeout)
-  end
-
-  # Registers the single suite-end `soft_reset` hook, idempotently. `Mimic.copy/2`
-  # is called once per copied module, but soft_reset wipes all partitions globally,
-  # so we only ever need one after_suite callback regardless of module count.
-  @spec register_soft_reset() :: :ok
-  def register_soft_reset do
-    GenServer.call(__MODULE__, :register_soft_reset, @long_timeout)
   end
 
   def start_link(_) do
@@ -157,26 +147,8 @@ defmodule Mimic.Coordinator do
     {:reply, :ok, state}
   end
 
-  def handle_call(:register_reset, _from, state) do
-    unless state.reset_registered do
-      ExUnit.after_suite(fn _ ->
-        Enum.each(GenServer.call(__MODULE__, :modules_to_reset, @long_timeout), &reset/1)
-      end)
-    end
-
-    {:reply, :ok, %{state | reset_registered: true}}
-  end
-
   def handle_call(:modules_to_reset, _from, state) do
     {:reply, MapSet.to_list(state.modules_to_be_copied), state}
-  end
-
-  def handle_call(:register_soft_reset, _from, state) do
-    unless state.soft_reset_registered do
-      ExUnit.after_suite(fn _ -> soft_reset() end)
-    end
-
-    {:reply, :ok, %{state | soft_reset_registered: true}}
   end
 
   def handle_call({:reset, module}, _from, state) do
@@ -205,6 +177,8 @@ defmodule Mimic.Coordinator do
       # Otherwise just store the module that will be copied
       # and ensure_module_copied/2 will copy it when
       # expect, stub, or reject is called
+      first? = Enum.empty?(state.modules_to_be_copied)
+
       state = %{
         state
         | modules_to_be_copied: MapSet.put(state.modules_to_be_copied, module),
@@ -219,7 +193,7 @@ defmodule Mimic.Coordinator do
           state
         end
 
-      {:reply, :ok, state}
+      {:reply, {:ok, first?}, state}
     end
   end
 
