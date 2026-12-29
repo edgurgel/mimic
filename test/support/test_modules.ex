@@ -89,3 +89,23 @@ defmodule Typecheck.Calculator do
   @spec mult(integer, integer) :: integer
   def mult(x, y), do: x * y
 end
+
+defmodule ResetModule do
+  @moduledoc false
+  def add(x, y), do: x + y
+end
+
+defmodule ConcurrentCopy.One do
+  @moduledoc false
+  def add(x, y), do: x + y
+end
+
+defmodule ConcurrentCopy.Two do
+  @moduledoc false
+  def add(x, y), do: x + y
+end
+
+defmodule ConcurrentCopy.Three do
+  @moduledoc false
+  def add(x, y), do: x + y
+end
